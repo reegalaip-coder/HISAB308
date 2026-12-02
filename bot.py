@@ -1,5 +1,5 @@
 """Telegram -> Google Sheets expense logger. Stateless: runs from GitHub Actions."""
-import json, os, re, datetime as dt
+import json, os, re, sys, traceback, datetime as dt
 from zoneinfo import ZoneInfo
 
 import gspread
@@ -97,8 +97,8 @@ def parse_date(tok, today):
         return None
 
 
-def parse(text):
-    today = dt.datetime.now(TZ).date()
+def parse(text, today):
+    """today = the date the message was SENT (not when the bot runs)."""
     toks = text.replace(",", " ").split()
     amt_i = next((i for i, t in enumerate(toks) if re.fullmatch(r"\$?\d+(\.\d{1,2})?", t)), None)
     if amt_i is None:
@@ -164,12 +164,15 @@ def main():
     sh = gspread.authorize(creds).open_by_key(SHEET_ID)
 
     updates = tg("getUpdates", timeout=0, allowed_updates=json.dumps(["message"]))["result"]
+    print(f"Received {len(updates)} update(s)", flush=True)
     last = None
+    failed = False
     for u in updates:
         last = u["update_id"]
         msg = u.get("message") or {}
         text = (msg.get("text") or "").strip()
         chat_id = msg.get("chat", {}).get("id")
+        print(f"- update {last}: chat={chat_id} text={text!r}", flush=True)
         if not text or chat_id is None:
             continue
         if not ALLOWED:
@@ -183,6 +186,8 @@ def main():
                               f"Add it to ALLOWED_CHAT_ID to allow them.")
             continue
         try:
+            # Use the time the message was sent, not the time the bot runs
+            sent = dt.datetime.fromtimestamp(msg.get("date", dt.datetime.now().timestamp()), TZ).date()
             cmd = text.split()[0].lower().split("@")[0]
             if cmd in ("/start", "/help"):
                 reply(chat_id, HELP)
@@ -191,19 +196,29 @@ def main():
             elif cmd == "/total":
                 reply(chat_id, month_total(sh, dt.datetime.now(TZ).date()))
             else:
-                date, desc, cat, cost = parse(text)
+                date, desc, cat, cost = parse(text, sent)
                 get_tab(sh, date).append_row(
                     [date.isoformat(), desc, cat, cost, CURRENCY], value_input_option="USER_ENTERED")
+                print(f"  added row: {date} {desc} {cat} {cost}", flush=True)
                 reply(chat_id, f"Added: {date.strftime('%-d/%-m/%Y')} | {desc} | {cat} | ${cost:,.2f} {CURRENCY}")
         except ValueError as e:
+            print(f"  rejected: {e}", flush=True)
             reply(chat_id, str(e))
-        except Exception as e:  # leave the update unacknowledged so it retries next run
-            print("error:", e)
+        except Exception as e:  # leave this update unacknowledged so it retries next run
+            print("  ERROR while processing this update:", flush=True)
+            traceback.print_exc()
+            try:
+                reply(chat_id, f"Couldn't save '{text}': {type(e).__name__}: {e}. Will retry next run.")
+            except Exception:
+                pass
             last = u["update_id"] - 1
+            failed = True
             break
 
     if last is not None:
         tg("getUpdates", offset=last + 1, timeout=0)   # acknowledge processed messages
+    if failed:
+        sys.exit(1)   # make the GitHub Action show red instead of silently green
 
 
 if __name__ == "__main__":
