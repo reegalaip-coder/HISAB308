@@ -1,8 +1,10 @@
 name: expense-bot
 on:
   schedule:
-    # Every 30 min (UTC). Odd minutes avoid GitHub's busy top-of-hour delays.
-    - cron: "7,37 * * * *"
+    - cron: "40 11 * * *"   # 10:40 PM Sydney
+    - cron: "10 20 * * *"   # 7:10 AM Sydney
+    - cron: "10 1 * * *"    # 12:10 PM Sydney
+    - cron: "10 7 * * *"    # 6:10 PM Sydney
   workflow_dispatch: {}
 concurrency:
   group: expense-bot
